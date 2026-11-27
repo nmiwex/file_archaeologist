@@ -1,9 +1,11 @@
 import os
+import stat
 from datetime import datetime
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Tuple, Generator
 import ctypes
 import string
 import utils
+import fnmatch
 from utils import get_parent_path, is_hidden_windows_file, validate_windows_path
 
 
@@ -101,6 +103,98 @@ def get_windows_special_folders() -> Dict[str, str]:
         }
     else:
         return {}
+
+
+def build_windows_tree_recursive(path: utils.PathString, depth: int = 0, max_depth: int = 5) -> Dict[str, Any]:
+    """
+    Рекурсивное построение дерева каталогов Windows с визуализацией
+    """
+    dict_of_results = {
+        'name': os.path.basename(path) or str(path),
+        'type': "directory",
+        'children': []
+    }
+    if depth >= max_depth:
+        return dict_of_results
+    inside = utils.safe_windows_listdir(path)
+    for item_name in inside:
+        full_path = os.path.join(path, item_name)
+        if os.path.isdir(full_path):
+            try:
+                info = os.stat(full_path)
+                if info.st_file_attributes & stat.FILE_ATTRIBUTE_SYSTEM:
+                    continue
+            except (FileNotFoundError, PermissionError, OSError):
+                    continue
+
+            tree  = build_windows_tree_recursive(full_path, depth + 1, max_depth)
+            dict_of_results['children'].append(tree)
+        else:
+            tree = {"name": item_name, "type": "file"}
+            dict_of_results['children'].append(tree)
+    return dict_of_results
+
+
+def recursive_path_explorer(start_path: str, history: List[str] = None) -> Generator[Tuple[str, List[str]], None, None]:
+    """
+    Рекурсивный генератор для навигации с сохранением истории посещений
+    """
+    if history is None:
+        history = []
+    if start_path in history:
+        return
+    yield start_path, history
+    new_history = history + [start_path]
+    items = utils.safe_windows_listdir(start_path)
+    for item_name in items:
+        full_path = os.path.join(start_path, item_name)
+        if os.path.isdir(full_path):
+            for sub_path, sub_hist in recursive_path_explorer(full_path, new_history):
+                yield sub_path, sub_hist
+
+
+def analyze_windows_structure_recursive(path: str, pattern: str = "*", level: int = 0) -> List[Tuple[int, str, str]]:
+    """
+    Рекурсивный анализ структуры каталогов с поиском по шаблонам
+    """
+    results = []
+    if level == 0:
+        results.append((level, 'DIR', path))
+    items = utils.safe_windows_listdir(path)
+    for item in items:
+        full_path = os.path.join(path, item)
+        system_or_not = False
+        hidden_or_not = False
+        try:
+            info = os.stat(full_path)
+            if info.st_file_attributes & stat.FILE_ATTRIBUTE_SYSTEM:
+                system_or_not = True
+        except (FileNotFoundError, PermissionError, OSError):
+            pass
+        if utils.is_hidden_windows_file(full_path):
+            hidden_or_not = True
+        if os.path.isdir(full_path):
+            if system_or_not and hidden_or_not:
+                dir_type = "SYSTEM_HIDDEN_DIR"
+            elif system_or_not:
+                dir_type = "SYSTEM_DIR"
+            elif hidden_or_not:
+                dir_type = "HIDDEN_DIR"
+            else:
+                dir_type = "DIR"
+            results.append((level + 1, dir_type, full_path))
+            results.extend(analyze_windows_structure_recursive(full_path, pattern, level + 1))
+        else:
+            if fnmatch.fnmatch(item, pattern):
+                if system_or_not and hidden_or_not:
+                    results.append((level + 1, "SYSTEM_HIDDEN_FILE", full_path))
+                elif system_or_not and not hidden_or_not:
+                    results.append((level + 1, "SYSTEM_FILE", full_path))
+                elif hidden_or_not and not system_or_not:
+                    results.append((level + 1, "HIDDEN_FILE", full_path))
+                else:
+                    results.append((level + 1, "FILE", full_path))
+    return results
 
 
 
