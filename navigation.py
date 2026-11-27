@@ -6,17 +6,20 @@ import ctypes
 import string
 import utils
 import fnmatch
-from utils import get_parent_path, is_hidden_windows_file, validate_windows_path
+
 
 
 def get_current_drive() -> str:
-    """Получение текущего диска Windows"""
+    """Get the current Windows drive."""
+
     current_path = os.getcwd()
     drive, _ = os.path.splitdrive(current_path)
     return drive
 
+
 def list_available_drives() -> List[str]:
-    """Получение списка доступных дисков Windows"""
+    """Getting a list of available Windows drives."""
+
     drives = []
     bitmask = ctypes.windll.kernel32.GetLogicalDrives()
 
@@ -27,10 +30,13 @@ def list_available_drives() -> List[str]:
 
     return drives
 
+
 def list_directory(path: str) -> Tuple[bool, List[Dict[str, Any]]]:
-    """Отображение содержимого каталога в Windows"""
+    """Display the contents of a Windows directory."""
+
     results = []
     file_names = utils.safe_windows_listdir(path)
+
     for file_name in file_names:
         dict_of_results = {
             "name": file_name,
@@ -61,8 +67,10 @@ def list_directory(path: str) -> Tuple[bool, List[Dict[str, Any]]]:
         results.append(dict_of_results)
     return True, results
 
+
 def format_directory_output(items: List[Dict[str, Any]]) -> None:
-    """Форматированный вывод содержимого каталога для Windows"""
+    """Print formatted directory contents for Windows."""
+
     print(f"{'Имя':<30} | {'Тип':<10} | {'Размер':>10} | {'Изменен':<12} | {'Скрытый'}")
     print("-" * 80)
 
@@ -71,19 +79,21 @@ def format_directory_output(items: List[Dict[str, Any]]) -> None:
         hidden_str = "[скрыт]" if item['hidden'] else ""
         print(f"{item['name']:<30} | {item['type']:<10} | {size_str:>10} | {item['modified']:<12} | {hidden_str}")
 
+
 def move_up(current_path: str) -> str:
-    """Переход в родительский каталог в Windows"""
+    """Navigate to the parent directory in Windows."""
+
     parent_path = utils.get_parent_path(current_path)
     if utils.validate_windows_path(parent_path)[0]:
         return parent_path
     else:
         return current_path
 
+
 def move_down(current_path: str, target_dir: str) -> Tuple[bool, str]:
-    """Переход в указанный подкаталог в Windows"""
+    """Navigate to the specified subdirectory in Windows."""
 
     items = utils.safe_windows_listdir(current_path)
-
     matched_name = None
     for item in items:
         if item.lower() == target_dir.lower():
@@ -99,10 +109,11 @@ def move_down(current_path: str, target_dir: str) -> Tuple[bool, str]:
     else:
         return False, current_path
 
-def get_windows_special_folders() -> Dict[str, str]:
-    """Получение путей к специальным папкам Windows"""
 
+def get_windows_special_folders() -> Dict[str, str]:
+    """Get paths to special Windows folders."""
     path = os.environ.get('USERPROFILE')
+
     if path:
         return {
             "Desktop": os.path.join(path, "Desktop"),
@@ -115,38 +126,46 @@ def get_windows_special_folders() -> Dict[str, str]:
 
 def build_windows_tree_recursive(path: utils.PathString, depth: int = 0, max_depth: int = 5) -> Dict[str, Any]:
     """
-    Рекурсивное построение дерева каталогов Windows с визуализацией
+    Recursively build a Windows directory tree with visualization.
     """
+
     dict_of_results = {
         'name': os.path.basename(path) or str(path),
         'type': "directory",
         'children': []
     }
+
     if depth >= max_depth:
         return dict_of_results
     inside = utils.safe_windows_listdir(path)
+
     for item_name in inside:
         full_path = os.path.join(path, item_name)
+
         if os.path.isdir(full_path):
+
             try:
                 info = os.stat(full_path)
                 if info.st_file_attributes & stat.FILE_ATTRIBUTE_SYSTEM:
                     continue
             except (FileNotFoundError, PermissionError, OSError):
-                    continue
+                continue
 
             tree  = build_windows_tree_recursive(full_path, depth + 1, max_depth)
             dict_of_results['children'].append(tree)
+
         else:
             tree = {"name": item_name, "type": "file"}
             dict_of_results['children'].append(tree)
+
     return dict_of_results
 
 
 def recursive_path_explorer(start_path: str, history: List[str] = None) -> Generator[Tuple[str, List[str]], None, None]:
     """
-    Рекурсивный генератор для навигации с сохранением истории посещений
+    Recursive navigation generator with visit history tracking.
     """
+
     if history is None:
         history = []
     if start_path in history:
@@ -154,6 +173,7 @@ def recursive_path_explorer(start_path: str, history: List[str] = None) -> Gener
     yield start_path, history
     new_history = history + [start_path]
     items = utils.safe_windows_listdir(start_path)
+
     for item_name in items:
         full_path = os.path.join(start_path, item_name)
         if os.path.isdir(full_path):
@@ -163,16 +183,20 @@ def recursive_path_explorer(start_path: str, history: List[str] = None) -> Gener
 
 def analyze_windows_structure_recursive(path: str, pattern: str = "*", level: int = 0) -> List[Tuple[int, str, str]]:
     """
-    Рекурсивный анализ структуры каталогов с поиском по шаблонам
+    Recursively analyze directory structure with pattern matching.
     """
+
     results = []
+
     if level == 0:
         results.append((level, 'DIR', path))
     items = utils.safe_windows_listdir(path)
+
     for item in items:
         full_path = os.path.join(path, item)
         system_or_not = False
         hidden_or_not = False
+
         try:
             info = os.stat(full_path)
             if info.st_file_attributes & stat.FILE_ATTRIBUTE_SYSTEM:
@@ -181,6 +205,7 @@ def analyze_windows_structure_recursive(path: str, pattern: str = "*", level: in
             pass
         if utils.is_hidden_windows_file(full_path):
             hidden_or_not = True
+
         if os.path.isdir(full_path):
             if system_or_not and hidden_or_not:
                 dir_type = "SYSTEM_HIDDEN_DIR"
@@ -192,6 +217,7 @@ def analyze_windows_structure_recursive(path: str, pattern: str = "*", level: in
                 dir_type = "DIR"
             results.append((level + 1, dir_type, full_path))
             results.extend(analyze_windows_structure_recursive(full_path, pattern, level + 1))
+
         else:
             if fnmatch.fnmatch(item, pattern):
                 if system_or_not and hidden_or_not:
@@ -202,6 +228,7 @@ def analyze_windows_structure_recursive(path: str, pattern: str = "*", level: in
                     results.append((level + 1, "HIDDEN_FILE", full_path))
                 else:
                     results.append((level + 1, "FILE", full_path))
+
     return results
 
 
