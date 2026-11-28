@@ -102,7 +102,7 @@ def count_bytes(path: str) -> Tuple[bool, int]:
 
 
 def analyze_windows_file_types(path: str) -> Tuple[bool, Dict[str, Dict[str, Any]]]:
-     """Analyze file types, taking Windows extensions into account."""
+    """Analyze file types, taking Windows extensions into account."""
     info = {}
 
     if not os.path.exists(path):
