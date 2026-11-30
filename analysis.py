@@ -1,8 +1,11 @@
 import os
+import re
 from typing import Dict, Any, List, Tuple
 from collections import defaultdict
 import utils
+import datetime
 import navigation
+import hashlib
 
 def count_files(path: str) -> Tuple[bool, int]:
     """Recursively count files in a Windows directory."""
@@ -102,7 +105,7 @@ def count_bytes(path: str) -> Tuple[bool, int]:
 
 
 def analyze_windows_file_types(path: str) -> Tuple[bool, Dict[str, Dict[str, Any]]]:
-     """Analyze file types, taking Windows extensions into account."""
+    """Analyze file types, taking Windows extensions into account."""
     info = {}
 
     if not os.path.exists(path):
@@ -364,3 +367,387 @@ def show_windows_directory_stats(path: str) -> bool:
         print('Файлы не найдены')
 
     return True
+
+
+
+
+def find_duplicate_files_recursive(path, checkfunc=None, visited=None):
+
+    if visited is None:
+        visited = set()
+
+    if checkfunc is None:
+        def checkfunc(file_path):
+            sha256 = hashlib.sha256() #объект калькулятор хеша
+            try:
+                with open(file_path, 'rb') as f:
+                    while True:
+                        chunk = f.read(1024 * 1024) #1мгб
+                        if not chunk:
+                            break
+                        sha256.update(chunk)
+                return sha256.hexdigest()
+            except (PermissionError, FileNotFoundError, OSError):
+                return None
+
+    duplicates = defaultdict(list)
+
+    if not os.path.exists(path):
+        return {}
+
+    if os.path.islink(path):
+        return {}
+
+    if os.path.isfile(path):
+        if utils.is_hidden_windows_file(path):
+            return {}
+        try:
+            h = checkfunc(path)
+            if h:
+                duplicates[h].append(os.path.abspath(path))
+        except (PermissionError, FileNotFoundError, OSError):
+            pass
+        return dict(duplicates)
+
+    if not os.path.isdir(path):
+        return {}
+
+    norm = os.path.normcase(os.path.abspath(path)) #нижний регистр и замена / на \
+    if norm in visited: #Уже обрабатывали папку
+        return {}
+    visited.add(norm)
+
+    ok, items = navigation.list_directory(path)
+    if not ok:
+        return {}
+
+    for item in items:
+        full_path = os.path.join(path, item['name'])
+
+        if os.path.islink(full_path):
+            continue
+
+        try:
+            attrs = os.stat(full_path).st_file_attributes
+            if attrs & utils.FILE_ATTRIBUTE_SYSTEM:
+                continue
+        except (PermissionError, FileNotFoundError, OSError, AttributeError):
+            continue
+
+        if item['type'] == 'file':
+            if utils.is_hidden_windows_file(full_path):
+                continue
+            try:
+                h = checkfunc(full_path)
+                if h:
+                    duplicates[h].append(os.path.abspath(full_path))
+            except (PermissionError, FileNotFoundError, OSError):
+                continue
+
+        elif item['type'] == 'directory':
+            sub = find_duplicate_files_recursive(full_path, checkfunc, visited)
+            for h, paths in sub.items():
+                duplicates[h].extend(paths)
+
+    result = {}
+    for h, paths in duplicates.items():
+        if len(paths) > 1:
+            result[h] = paths
+    return result
+
+
+
+def analyze_file_dependencies_recursive(root_path, target_extensions=None, dependency_tree=None):
+    if target_extensions is None:
+        target_extensions = ['.txt', '.md', '.py']
+
+    if dependency_tree is None:
+        dependency_tree = {}
+
+    target_extensions = {ext.lower() for ext in target_extensions}
+    include_pattern = re.compile(
+        r'^\s*include\s*[:"<]?\s*([^">]+?)\s*[">]?\s*$',
+        re.MULTILINE
+    )
+
+    file_index = defaultdict(list) #словарь с найденным папками. если не было ключа, то просто создаст его с пустым списком
+    visited = set()
+
+    def collect_files(current_path):
+
+        if not os.path.exists(current_path) or os.path.islink(current_path):
+            return #прекращение обработки пути
+
+        if os.path.isfile(current_path):
+            try:
+                attrs = getattr(os.stat(current_path), 'st_file_attributes', 0)
+            except OSError:
+                return
+
+            if (utils.is_hidden_windows_file(current_path)
+                    or attrs & utils.FILE_ATTRIBUTE_SYSTEM):
+                return
+
+            ext = os.path.splitext(current_path)[1].lower()
+
+            if ext in target_extensions:
+                name = os.path.basename(current_path).lower()
+                file_index[name].append(os.path.abspath(current_path))
+
+            return
+
+        norm = os.path.normcase(os.path.abspath(current_path))
+
+        if norm in visited:
+            return
+
+        visited.add(norm)
+        success, items = navigation.list_directory(current_path) #успех и список объектов в папке, где содерж. имя тип размер и пр
+
+        if not success:
+            return
+
+        for item in items:
+            full_path = os.path.join(current_path, item['name'])
+
+            if os.path.islink(full_path) or item['hidden']:
+                continue
+
+            try:
+                attrs = getattr(os.stat(full_path), 'st_file_attributes', 0)
+            except OSError:
+                continue
+
+            if attrs & utils.FILE_ATTRIBUTE_SYSTEM:
+                continue
+
+            if item['type'] == 'directory':
+                collect_files(full_path)
+
+            elif item['type'] == 'file':
+                ext = os.path.splitext(item['name'])[1].lower()
+
+                if ext in target_extensions:
+                    name = item['name'].lower()
+                    file_index[name].append(os.path.abspath(full_path))
+
+    collect_files(root_path)
+
+    def resolve_dependency(source_path, dependency_name): #где встретилось include путь, имя файла
+        source_dir = os.path.dirname(source_path) #путь к папке, в которой лежит исходный файл
+        candidate = os.path.normpath(
+            os.path.join(source_dir, dependency_name)
+        )
+
+        if os.path.isfile(candidate):
+            return os.path.abspath(candidate)
+
+        filename = os.path.basename(dependency_name).lower()
+        candidates = file_index.get(filename, [])
+
+        return candidates[0] if candidates else None
+
+
+    processed = set()
+
+    def build_tree(file_path):
+        norm = os.path.normcase(os.path.abspath(file_path))
+
+        if norm in processed:
+            return
+
+        processed.add(norm)
+        try:
+            with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+                content = f.read()
+
+        except (PermissionError, FileNotFoundError, OSError):
+            dependency_tree[file_path] = []
+            return
+
+        deps = []
+
+        matches = include_pattern.findall(content)
+
+        for dep_name in matches:
+
+            dep_path = resolve_dependency(file_path, dep_name)
+
+            if dep_path is None:
+                continue
+
+            if os.path.normcase(os.path.abspath(dep_path)) == norm:
+                continue
+
+            deps.append(dep_path)
+
+        dependency_tree[file_path] = list(dict.fromkeys(deps))
+
+        for dep_path in dependency_tree[file_path]:
+            build_tree(dep_path)
+
+    for files in file_index.values():
+        for file_path in files:
+            build_tree(file_path)
+
+    cycles = []
+    visited_nodes = set()
+    active_nodes = set()
+    current_stack = []
+
+    def detect_cycles(node):
+        norm = os.path.normcase(os.path.abspath(node))
+
+        if norm in active_nodes:
+            start = current_stack.index(norm)
+            cycle = current_stack[start:] + [norm]
+
+            if cycle not in cycles:
+                cycles.append(cycle)
+
+            return
+
+        if norm in visited_nodes:
+            return
+
+        active_nodes.add(norm)
+        current_stack.append(norm)
+
+        for dep in dependency_tree.get(node, []):
+            detect_cycles(dep)
+
+        current_stack.pop()
+        active_nodes.remove(norm)
+        visited_nodes.add(norm)
+
+    for file_path in dependency_tree:
+        detect_cycles(file_path)
+
+    return {
+        "tree": dependency_tree,
+        "graph": dependency_tree,
+        "cycles": cycles
+    }
+
+
+
+
+def predict_storage_growth_recursive(path: str,
+                                     days_back: int = 30,
+                                     growth_data: Dict[str, List] = None) -> Dict[str, float]:
+    """
+    Recursive analysis and prediction of data growth in Windows file system.
+    """
+    if growth_data is None:
+        growth_data = defaultdict(list)
+
+    if not os.path.exists(path) or os.path.islink(path):
+        return {}
+
+    if os.path.isfile(path):
+        if utils.is_hidden_windows_file(path):
+            return {}
+
+        try:
+            info = os.stat(path)
+            modified = datetime.fromtimestamp(info.st_mtime)#info.st_mtime количество секунд с 1 января 1970 года
+            size = info.st_size
+
+            if (datetime.now() - modified).days <= days_back:
+                date = modified.strftime('%Y-%m-%d') #strftime() преобразует дату в строку заданного формата.
+                growth_data[path].append((date, size))
+
+        except (PermissionError, FileNotFoundError, OSError):
+            pass
+
+        return {}
+
+    if not os.path.isdir(path):
+        return {}
+
+    norm = os.path.normcase(os.path.abspath(path))
+    if norm in growth_data:
+        return {}
+
+    growth_data[norm] = []
+
+    success, items = navigation.list_directory(path) #items - список файлов и папок внутри
+
+    if not success:
+        return {}
+
+    for item in items:
+        full_path = os.path.join(path, item['name'])
+
+        if os.path.islink(full_path) or item['hidden']:
+            continue
+
+        try:
+            attrs = os.stat(full_path).st_file_attributes
+            if attrs & utils.FILE_ATTRIBUTE_SYSTEM:
+                continue
+        except (PermissionError, FileNotFoundError, OSError, AttributeError):
+            continue
+
+        if item['type'] == 'directory':
+            predict_storage_growth_recursive(
+                full_path, days_back, growth_data
+            )
+
+        elif item['type'] == 'file':
+            predict_storage_growth_recursive(
+                full_path, days_back, growth_data
+            )
+
+    results = {}
+
+    for folder, files in growth_data.items():
+        if not files:
+            continue
+
+        daily_sizes = defaultdict(int)
+
+        for date, size in files:
+            daily_sizes[date] += size
+
+        dates = sorted(daily_sizes.keys()) #сортировка по датам
+
+        if len(dates) < 2:
+            continue
+
+        x = list(range(len(dates)))
+        y = [daily_sizes[date] for date in dates]
+
+        n = len(x)
+        sum_x = sum(x)
+        sum_y = sum(y)
+        sum_xy = sum(x[i] * y[i] for i in range(n))
+        sum_x2 = sum(i * i for i in x)
+
+        denominator = n * sum_x2 - sum_x * sum_x #формула линейной регрессии
+
+        if denominator == 0:
+            continue
+
+        growth_rate = ( #формула коэффициента наклона прямой линейной регрессии
+            n * sum_xy - sum_x * sum_y
+        ) / denominator
+
+        growth_rate_mb = growth_rate / (1024 * 1024)#из байтов в мегабайты
+
+        if len(y) >= 7:
+            weekly_growth = []
+
+            for i in range(7, len(y)):
+                weekly_growth.append(y[i] - y[i - 7])
+
+            if weekly_growth:
+                average_weekly = sum(weekly_growth) / len(weekly_growth)
+                weekly_rate = average_weekly / (7 * 1024 * 1024) #мегабайты за день
+
+                growth_rate_mb = (growth_rate_mb + weekly_rate) / 2
+
+        results[folder] = round(growth_rate_mb, 3)
+
+    return results
+
