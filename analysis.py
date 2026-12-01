@@ -371,22 +371,28 @@ def show_windows_directory_stats(path: str) -> bool:
 
 
 
-def find_duplicate_files_recursive(path, checkfunc=None, visited=None):
-
+def find_duplicate_files_recursive(path, checkfhash=None, visited=None):
+    """
+    Recursive search for duplicate files by content in Windows
+    """
     if visited is None:
         visited = set()
 
-    if checkfunc is None:
+    if checkfhash is None:
+
         def checkfunc(file_path):
+            """
+            Standard sha-256 function
+            """
             sha256 = hashlib.sha256() #объект калькулятор хеша
             try:
                 with open(file_path, 'rb') as f:
                     while True:
-                        chunk = f.read(1024 * 1024) #1мгб
+                        chunk = f.read(1024 * 1024) #1мб
                         if not chunk:
                             break
                         sha256.update(chunk)
-                return sha256.hexdigest()
+                return sha256.hexdigest() #хеш в виде 16-ричной строки
             except (PermissionError, FileNotFoundError, OSError):
                 return None
 
@@ -402,7 +408,7 @@ def find_duplicate_files_recursive(path, checkfunc=None, visited=None):
         if utils.is_hidden_windows_file(path):
             return {}
         try:
-            h = checkfunc(path)
+            h = checkfhash(path)
             if h:
                 duplicates[h].append(os.path.abspath(path))
         except (PermissionError, FileNotFoundError, OSError):
@@ -413,7 +419,7 @@ def find_duplicate_files_recursive(path, checkfunc=None, visited=None):
         return {}
 
     norm = os.path.normcase(os.path.abspath(path)) #нижний регистр и замена / на \
-    if norm in visited: #Уже обрабатывали папку
+    if norm in visited: #уже обрабатывали папку
         return {}
     visited.add(norm)
 
@@ -438,15 +444,15 @@ def find_duplicate_files_recursive(path, checkfunc=None, visited=None):
             if utils.is_hidden_windows_file(full_path):
                 continue
             try:
-                h = checkfunc(full_path)
+                h = checkfhash(full_path)
                 if h:
                     duplicates[h].append(os.path.abspath(full_path))
             except (PermissionError, FileNotFoundError, OSError):
                 continue
 
         elif item['type'] == 'directory':
-            sub = find_duplicate_files_recursive(full_path, checkfunc, visited)
-            for h, paths in sub.items():
+            sub = find_duplicate_files_recursive(full_path, checkfhash, visited) #результаты вложенной папки
+            for h, paths in sub.items(): #кортеж: 1 - хеш, 2 - список путей
                 duplicates[h].extend(paths)
 
     result = {}
@@ -457,7 +463,11 @@ def find_duplicate_files_recursive(path, checkfunc=None, visited=None):
 
 
 
-def analyze_file_dependencies_recursive(root_path, target_extensions=None, dependency_tree=None):
+def analyze_file_dependencies_recursive(root_path, target_extensions=None, dependency_tree=None): #папка, расширения, словарь(от чего - кто)
+    """
+    Recursive analysis of dependencies between files (e.g., .h → .cpp)
+    """
+
     if target_extensions is None:
         target_extensions = ['.txt', '.md', '.py']
 
@@ -465,22 +475,22 @@ def analyze_file_dependencies_recursive(root_path, target_extensions=None, depen
         dependency_tree = {}
 
     target_extensions = {ext.lower() for ext in target_extensions}
-    include_pattern = re.compile(
-        r'^\s*include\s*[:"<]?\s*([^">]+?)\s*[">]?\s*$',
-        re.MULTILINE
-    )
+    include_pattern = re.compile(r'^\s*include\s*[:"<]?\s*([^">]+?)\s*[">]?\s*$', re.MULTILINE)
 
-    file_index = defaultdict(list) #словарь с найденным папками. если не было ключа, то просто создаст его с пустым списком
+    file_index = defaultdict(list) #словарь с найденными файлами - их полные пути список
     visited = set()
 
     def collect_files(current_path):
-
+        """
+        Recursive traversal of the specified folder and all its subfolders
+        to search for files with the specified extensions
+        """
         if not os.path.exists(current_path) or os.path.islink(current_path):
             return #прекращение обработки пути
 
         if os.path.isfile(current_path):
             try:
-                attrs = getattr(os.stat(current_path), 'st_file_attributes', 0)
+                attrs = getattr(os.stat(current_path), 'st_file_attributes', 0)#0 - если нет атрибута
             except OSError:
                 return
 
@@ -491,7 +501,7 @@ def analyze_file_dependencies_recursive(root_path, target_extensions=None, depen
             ext = os.path.splitext(current_path)[1].lower()
 
             if ext in target_extensions:
-                name = os.path.basename(current_path).lower()
+                name = os.path.basename(current_path).lower() #имя без пути
                 file_index[name].append(os.path.abspath(current_path))
 
             return
@@ -533,8 +543,11 @@ def analyze_file_dependencies_recursive(root_path, target_extensions=None, depen
 
     collect_files(root_path)
 
-    def resolve_dependency(source_path, dependency_name): #где встретилось include путь, имя файла
-        source_dir = os.path.dirname(source_path) #путь к папке, в которой лежит исходный файл
+    def resolve_dependency(source_path, dependency_name): #где встретилось include путь, имя файла в include
+        """
+        Determine the full path to the file that is included via the include directive
+        """
+        source_dir = os.path.dirname(source_path) #извлекает из полного пути путь к папке, в которой находится файл
         candidate = os.path.normpath(
             os.path.join(source_dir, dependency_name)
         )
@@ -542,15 +555,18 @@ def analyze_file_dependencies_recursive(root_path, target_extensions=None, depen
         if os.path.isfile(candidate):
             return os.path.abspath(candidate)
 
-        filename = os.path.basename(dependency_name).lower()
-        candidates = file_index.get(filename, [])
+        filename = os.path.basename(dependency_name).lower() #имя без пути
+        candidates = file_index.get(filename, [])#если есть ключ - получаем список путей. нет - пустой список
 
-        return candidates[0] if candidates else None
+        return candidates[0] if candidates else None #первый найденный путь
 
 
-    processed = set()
+    processed = set() #обработанные файлы
 
     def build_tree(file_path):
+        """
+        Building a file dependency tree
+        """
         norm = os.path.normcase(os.path.abspath(file_path))
 
         if norm in processed:
@@ -565,13 +581,13 @@ def analyze_file_dependencies_recursive(root_path, target_extensions=None, depen
             dependency_tree[file_path] = []
             return
 
-        deps = []
+        deps = [] #зависимости
 
         matches = include_pattern.findall(content)
 
-        for dep_name in matches:
+        for dep_name in matches: #имена около include
 
-            dep_path = resolve_dependency(file_path, dep_name)
+            dep_path = resolve_dependency(file_path, dep_name) #полный путь к зависимости
 
             if dep_path is None:
                 continue
@@ -592,10 +608,13 @@ def analyze_file_dependencies_recursive(root_path, target_extensions=None, depen
 
     cycles = []
     visited_nodes = set()
-    active_nodes = set()
-    current_stack = []
+    active_nodes = set() #файлы в текущей цепочке проверки
+    current_stack = [] #файлы в текущей цепочке с запоминанием последовтельности. восстановление цикла
 
     def detect_cycles(node):
+        """
+        Search for cyclic dependencies between files
+        """
         norm = os.path.normcase(os.path.abspath(node))
 
         if norm in active_nodes:
@@ -613,10 +632,10 @@ def analyze_file_dependencies_recursive(root_path, target_extensions=None, depen
         active_nodes.add(norm)
         current_stack.append(norm)
 
-        for dep in dependency_tree.get(node, []):
+        for dep in dependency_tree.get(node, []): #из списка зависимостей текущего файла
             detect_cycles(dep)
 
-        current_stack.pop()
+        current_stack.pop() #удаляет последний файл
         active_nodes.remove(norm)
         visited_nodes.add(norm)
 
@@ -632,13 +651,11 @@ def analyze_file_dependencies_recursive(root_path, target_extensions=None, depen
 
 
 
-def predict_storage_growth_recursive(path: str,
-                                     days_back: int = 30,
-                                     growth_data: Dict[str, List] = None) -> Dict[str, float]:
+def predict_storage_growth_recursive(path: str, days_back: int = 30, growth_data: Dict[str, List] = None) -> Dict[str, float]:
     """
     Recursive analysis and prediction of data growth in Windows file system.
     """
-    if growth_data is None:
+    if growth_data is None: #путь: список кортежей с датой и размером
         growth_data = defaultdict(list)
 
     if not os.path.exists(path) or os.path.islink(path):
@@ -649,8 +666,8 @@ def predict_storage_growth_recursive(path: str,
             return {}
 
         try:
-            info = os.stat(path)
-            modified = datetime.fromtimestamp(info.st_mtime)#info.st_mtime количество секунд с 1 января 1970 года
+            info = os.stat(path) #размер, имя изменения и пр
+            modified = datetime.fromtimestamp(info.st_mtime)#info.st_mtime количество секунд с 1 января 1970 года, время послед изменения
             size = info.st_size
 
             if (datetime.now() - modified).days <= days_back:
@@ -701,38 +718,33 @@ def predict_storage_growth_recursive(path: str,
 
     results = {}
 
-    for folder, files in growth_data.items():
+    for folder, files in growth_data.items(): #путь и список записей
         if not files:
             continue
 
-        daily_sizes = defaultdict(int)
+        daily_sizes = defaultdict(int) #накапливание значений
 
         for date, size in files:
             daily_sizes[date] += size
 
-        dates = sorted(daily_sizes.keys()) #сортировка по датам
+        dates = sorted(daily_sizes.keys()) #сортировка списка из ключей словаря по датам
 
         if len(dates) < 2:
             continue
 
-        x = list(range(len(dates)))
+        x = list(range(len(dates))) #номеровка дат
         y = [daily_sizes[date] for date in dates]
-
         n = len(x)
         sum_x = sum(x)
         sum_y = sum(y)
         sum_xy = sum(x[i] * y[i] for i in range(n))
         sum_x2 = sum(i * i for i in x)
-
-        denominator = n * sum_x2 - sum_x * sum_x #формула линейной регрессии
+        denominator = n * sum_x2 - sum_x * sum_x #знаменатель формулы коэффициента наклона прямой линейной регрессии
 
         if denominator == 0:
             continue
 
-        growth_rate = ( #формула коэффициента наклона прямой линейной регрессии
-            n * sum_xy - sum_x * sum_y
-        ) / denominator
-
+        growth_rate = (n * sum_xy - sum_x * sum_y) / denominator #формула коэффициента наклона прямой линейной регрессии - вычисление скорости роста
         growth_rate_mb = growth_rate / (1024 * 1024)#из байтов в мегабайты
 
         if len(y) >= 7:
@@ -744,7 +756,6 @@ def predict_storage_growth_recursive(path: str,
             if weekly_growth:
                 average_weekly = sum(weekly_growth) / len(weekly_growth)
                 weekly_rate = average_weekly / (7 * 1024 * 1024) #мегабайты за день
-
                 growth_rate_mb = (growth_rate_mb + weekly_rate) / 2
 
         results[folder] = round(growth_rate_mb, 3)
