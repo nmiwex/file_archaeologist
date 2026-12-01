@@ -249,15 +249,74 @@ def format_windows_search_results(results: List, search_type: str) -> None:
 
   print("-" * 75)
 
+  def recursive_content_search(root_path: str,
+                               search_pattern: str,
+                               file_extensions: List[str] = None,
+                               content_cache: Dict[str, str] = None) -> List[Tuple[str, List[int]]]:
+    if file_extensions is None:
+      file_extensions = ['.txt', '.md', '.py', '.log', '.csv', '.json', '.xml', '.ini']
+    if content_cache is None:
+      content_cache = {}
+
+    results = []
+    try:
+      regex = re.compile(search_pattern, re.IGNORECASE)
+    except re.error:
+      print(f"Ошибка в регулярном выражении: {search_pattern}")
+      return results
+
+    is_valid, _ = utils.validate_windows_path(root_path)
+    if not is_valid:
+      return results
+
+    def _search_in_file(file_path):
+      if file_path in content_cache:
+        if isinstance(content_cache[file_path], list):
+          return content_cache[file_path]
+
+      matched_lines = []
+      try:
+        with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+          for line_num, line in enumerate(f, 1):
+            if regex.search(line):
+              matched_lines.append(line_num)
+        content_cache[file_path] = matched_lines
+        return matched_lines
+      except Exception:
+        return []
+
+    def _walk(current_path, depth):
+      if depth > 15:
+        return
+
+      success, items = navigation.list_directory(current_path)
+      if not success or not items:
+        return
+
+      for item in items:
+        name = item.get('name', '')
+        item_type = item.get('type', 'Unknown')
+        item_path = os.path.join(current_path, name)
+
+        if item_type == 'directory':
+          _walk(item_path, depth + 1)
+        elif item_type == 'file':
+          if item.get('hidden', False):
+            continue
+          _, ext = os.path.splitext(name)
+          if ext.lower() in file_extensions:
+            lines = _search_in_file(item_path)
+            if lines:
+              results.append((item_path, lines))
+
+    _walk(root_path, 0)
+    return results
+
 
 def smart_recursive_search(root_path: str,
                            query: str,
                            search_context: Dict[str, Any] = None,
                            relevance_threshold: float = 0.5) -> List[Tuple[str, float]]:
-  """
-  Рекурсивный поиск с учетом семантической релевантности и контекста.
-  """
-
   if search_context is None:
     search_context = {}
   if 'cache' not in search_context:
@@ -287,11 +346,9 @@ def smart_recursive_search(root_path: str,
 
       if item_type == 'directory':
         _walk(item_path, depth + 1)
-
       elif item_type == 'file':
         if item.get('hidden', False):
           continue
-
         _, ext = os.path.splitext(name)
         if ext.lower() not in ['.txt', '.md', '.py', '.csv', '.ini', '.log', '.json', '.xml']:
           continue
@@ -318,17 +375,90 @@ def smart_recursive_search(root_path: str,
 
         if matches > 0:
           relevance = (matches / word_count) * 100
-
           if query_lower in text_lower:
             relevance += 50.0
-
           relevance = round(relevance, 2)
 
           if relevance >= relevance_threshold:
             results.append((item_path, relevance))
 
   _walk(root_path, 0)
-
   results.sort(key=lambda x: x[1], reverse=True)
-
   return results
+
+
+def recursive_security_scan(root_path: str,
+                            security_rules: Dict[str, Any],
+                            scan_context: Dict[str, Any] = None) -> Dict[str, List[Dict]]:
+  if scan_context is None:
+    scan_context = {}
+
+  if 'visited' not in scan_context:
+    scan_context['visited'] = set()
+
+  visited = scan_context['visited']
+  threats = {
+    "suspicious_executables": [],
+    "hidden_files": [],
+    "system_files_outside_windows": []
+  }
+
+  suspicious_exts = security_rules.get('suspicious_extensions', ['.exe', '.bat', '.vbs', '.cmd', '.ps1', '.scr'])
+  allowed_system_dirs = ['windows', 'system32', 'syswow64', 'program files']
+
+  def _scan(current_path, depth):
+    if depth > 15:
+      return
+
+    norm_path = os.path.normcase(os.path.abspath(current_path))
+    if norm_path in visited:
+      return
+    visited.add(norm_path)
+
+    success, items = navigation.list_directory(current_path)
+    if not success or not items:
+      return
+
+    for item in items:
+      name = item.get('name', '')
+      item_type = item.get('type', 'Unknown')
+      item_path = os.path.join(current_path, name)
+      is_hidden = item.get('hidden', False)
+
+      if item_type == 'directory':
+        if is_hidden:
+          threats["hidden_files"].append({
+            "path": item_path,
+            "type": "hidden_directory",
+            "reason": "Скрытая директория"
+          })
+        _scan(item_path, depth + 1)
+
+      elif item_type == 'file':
+        _, ext = os.path.splitext(name)
+        ext_lower = ext.lower()
+        path_lower = item_path.lower()
+
+        if ext_lower in suspicious_exts:
+          if not any(sys_dir in path_lower for sys_dir in allowed_system_dirs):
+            threats["suspicious_executables"].append({
+              "path": item_path,
+              "extension": ext_lower,
+              "reason": "Исполняемый файл вне системной директории"
+            })
+
+        if is_hidden:
+          threats["hidden_files"].append({
+            "path": item_path,
+            "type": "hidden_file",
+            "reason": "Скрытый файл"
+          })
+
+        if 'system' in name.lower() and not any(sys_dir in path_lower for sys_dir in allowed_system_dirs):
+          threats["system_files_outside_windows"].append({
+            "path": item_path,
+            "reason": "Системный файл вне папки Windows"
+          })
+
+  _scan(root_path, 0)
+  return threats
