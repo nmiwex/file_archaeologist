@@ -475,7 +475,8 @@ def analyze_file_dependencies_recursive(root_path, target_extensions=None, depen
         dependency_tree = {}
 
     target_extensions = {ext.lower() for ext in target_extensions}
-    include_pattern = re.compile(r'^\s*include\s*[:"<]?\s*([^">]+?)\s*[">]?\s*$', re.MULTILINE)
+    import_pattern = re.compile(r'^\s*(?:import\s+([a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*)|'
+    r'from\s+([a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*)\s+import)', re.MULTILINE)
 
     file_index = defaultdict(list) #словарь с найденными файлами - их полные пути список
     visited = set()
@@ -583,10 +584,10 @@ def analyze_file_dependencies_recursive(root_path, target_extensions=None, depen
 
         deps = [] #зависимости
 
-        matches = include_pattern.findall(content)
+        matches = import_pattern.findall(content)
 
-        for dep_name in matches: #имена около include
-
+        for match in matches:
+            dep_name = match[0] or match[1] + '.py'
             dep_path = resolve_dependency(file_path, dep_name) #полный путь к зависимости
 
             if dep_path is None:
