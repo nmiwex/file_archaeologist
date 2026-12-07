@@ -544,9 +544,9 @@ def analyze_file_dependencies_recursive(root_path, target_extensions=None, depen
 
     collect_files(root_path)
 
-    def resolve_dependency(source_path, dependency_name): #где встретилось include путь, имя файла в include
+    def resolve_dependency(source_path, dependency_name): #где встретилось import путь, имя файла в import
         """
-        Determine the full path to the file that is included via the include directive
+        Determine the full path to the file that is imported via the import directive
         """
         source_dir = os.path.dirname(source_path) #извлекает из полного пути путь к папке, в которой находится файл
         candidate = os.path.normpath(
